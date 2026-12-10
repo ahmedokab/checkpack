@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Trained model (regenerate with pi/train.py)
+*.joblib
+
+# Arduino build output
+build/
+
+# Local secrets, if you move Wi-Fi / ntfy values out of the tracked files
+secrets.h
+config_local.py
+
+# Editor / OS
+.vscode/
+Thumbs.db
+.DS_Store
