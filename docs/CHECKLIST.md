@@ -73,10 +73,11 @@ everyone sees the current state. Deadline: **Sun Dec 13** (confirm on the course
 - [ ] Run log kept (time, position, notes) + photos
 
 ## Phase 4: Train and evaluate
-- [ ] `python train.py` and `python train.py --model logreg`; save output tables
-- [ ] Extra metrics: precision/recall, confusion matrix, accuracy-by-position chart (PNG)
-- [ ] (Optional) train room 1 → test room 2
-- [ ] `model.joblib` produced
+- [x] Code: `train.py` writes precision/recall, confusion matrix, per-position and per-item accuracy, 1/2/3-receiver ablation, PNG charts to `results/` (tested on simulated data)
+- [ ] From `pi/`: `python train.py` → copy `results/` somewhere safe (it's overwritten each run)
+- [ ] `python train.py --model logreg --out results_logreg`
+- [ ] (Optional) `python train.py --test-data data_room2.csv --out results_room2`
+- [ ] `model.joblib` produced (the hub loads it automatically from `pi/`)
 
 ## Phase 5: Pi and pickup hardware (needs Okab's Pi; skip → laptop + `--manual`)
 - [ ] Pi OS, hostname `checkpack`, I2C on, apt packages + mosquitto conf (see README)
@@ -86,9 +87,10 @@ everyone sees the current state. Deadline: **Sun Dec 13** (confirm on the course
 - [ ] Everything mounted in the bag; photos for the hardware tour
 
 ## Phase 6: Trial
-- [ ] Trial logging in `checkpack_hub.py` → `trials.csv` (truth, prediction, latency, ntfy ok)
-- [ ] 20–30 scripted pack-and-lift runs (~half correct, ~half one item missing)
-- [ ] Lift-to-alert latency measured
+- [x] Code: `checkpack_hub.py --trial` (scripted plan per run, truth confirmation, latency, ntfy status → `trials.csv`) and `trial_report.py` (tested with simulated receivers)
+- [ ] From `pi/` on the Pi: `python checkpack_hub.py --activity lab --trial` (or `--trial --manual` without the MPU); 20–30 runs. Wait ~5 s after packing before each lift.
+- [ ] `python trial_report.py` → `results/trial_summary.md` (misses, false alarms, latency)
+- [ ] Note for the paper: logged latency starts when the lift is *detected*; add ~60 ms detection (3 samples at 50 Hz) or measure with a phone video
 - [ ] Demo footage recorded during good runs
 
 ## Phase 7: Paper
