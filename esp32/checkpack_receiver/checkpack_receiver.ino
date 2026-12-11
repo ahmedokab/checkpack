@@ -191,7 +191,9 @@ void setup() {
   bleScan = BLEDevice::getScan();
   // wantDuplicates = true: we WANT every advertisement, that's our sample count
   bleScan->setAdvertisedDeviceCallbacks(new AdvertCallbacks(), true);
-  bleScan->setActiveScan(false);     // passive: we only need RSSI, no scan responses
+  // Normal mode is passive: we only need RSSI. Discovery mode scans actively so devices
+  // that put their name in the scan response (some iTags do) still show up as "iTAG".
+  bleScan->setActiveScan(discoveryMode);
   bleScan->setInterval(SCAN_INTERVAL_MS);
   bleScan->setWindow(SCAN_WINDOW_MS);
 
