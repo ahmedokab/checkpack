@@ -10,10 +10,18 @@ Usage:
   python3 checkpack_hub.py --activity lab            # normal run
   python3 checkpack_hub.py --activity lab --manual   # no MPU: press Enter to simulate a lift
   python3 checkpack_hub.py --debug-accel             # print accelerometer magnitude to tune LIFT_G
+  python3 checkpack_hub.py --activity lab --trial    # scripted trial: logs every run to trials.csv
+  python3 checkpack_hub.py --activity lab --trial --manual   # same, Enter instead of a real lift
+
+Trial mode (Phase 6): before each run the hub tells you how to pack the bag (all required
+items, or one left out at a given spot), you confirm what you actually did, then you lift.
+Each run is appended to trials.csv; summarize with trial_report.py.
 """
 import argparse
+import csv
 import json
 import os
+import random
 import threading
 import time
 
@@ -86,17 +94,24 @@ def init_buzzer():
 
 
 def alert(missing, activity):
+    """Buzz and send the phone notification. Returns True if ntfy accepted it."""
     if buzzer is not None:
         buzzer.beep(on_time=0.15, off_time=0.15, n=4, background=True)
     text = f"Missing for {activity}: {', '.join(missing)}"
     try:
-        requests.post(C.NTFY_URL, data=text.encode(), headers={"Title": "CheckPack", "Priority": "high"}, timeout=4)
+        r = requests.post(C.NTFY_URL, data=text.encode(), headers={"Title": "CheckPack", "Priority": "high"}, timeout=4)
+        if not r.ok:
+            print(f"[ntfy] HTTP {r.status_code}")
+        return r.ok
     except requests.RequestException as e:
         print(f"[ntfy] failed (no internet?): {e}")
+        return False
 
 
 # ---------------------------------------------------------------- the check
-def run_check(activity):
+def run_check(activity, t_lift=None):
+    """Classify every tag, alert if a required item is missing. Returns a dict for trial logging."""
+    t_lift = t_lift or time.time()
     now = time.time()
     with latest_lock:
         results = {name: feature_vector(mac, now) for mac, name in C.TAGS.items()}
@@ -109,12 +124,16 @@ def run_check(activity):
         flag = "IN " if name in present else "out"
         req = "*" if name in required else " "
         print(f"  {req} {flag}  {name:<12} " + "  ".join(f"{rx}={v:6.1f}" for rx, v in zip(C.RECEIVERS, vec)))
+    t_classified = time.time()
+    ntfy_ok = None
     if missing:
         print(f"[check] MISSING: {missing}")
-        alert(missing, activity)
+        ntfy_ok = alert(missing, activity)
     else:
         print("[check] all required items present")
-    return missing
+    t_done = time.time()
+    return {"present": sorted(present), "missing": missing, "vectors": results, "ntfy_ok": ntfy_ok,
+            "classify_ms": round((t_classified - t_lift) * 1000), "alert_ms": round((t_done - t_lift) * 1000)}
 
 
 # ---------------------------------------------------------------- pickup detection
@@ -137,31 +156,128 @@ class MPU6050:
         return [s16(b[i], b[i + 1]) / 16384.0 for i in (0, 2, 4)]  # 16384 LSB/g at +-2 g
 
 
+class LiftDetector:
+    """wait() returns once per pickup: the bag must be at rest for REST_S before a lift counts."""
+
+    def __init__(self, debug=False):
+        self.mpu = MPU6050()
+        self.debug = debug
+
+    def wait(self):
+        hits, last_motion, armed = 0, time.time(), False
+        while True:
+            ax, ay, az = self.mpu.accel_g()
+            dev = abs((ax * ax + ay * ay + az * az) ** 0.5 - 1.0)
+            if self.debug:
+                print(f"|a|-1g = {dev:.3f}")
+            if dev > C.LIFT_G:
+                hits += 1
+                last_motion = time.time()
+            else:
+                hits = 0
+                if not armed and time.time() - last_motion >= C.REST_S:
+                    armed = True
+                    print("[pickup] bag at rest, armed")
+            if armed and hits >= C.LIFT_SAMPLES:
+                print("[pickup] LIFT detected")
+                return time.time()
+            time.sleep(0.02)  # ~50 Hz
+
+
 def watch_for_lift(on_lift, debug=False):
-    """Fire on_lift() once per pickup: the bag must be at rest for REST_S before a lift counts."""
-    mpu = MPU6050()
-    hits = 0
-    last_motion = time.time()
-    armed = False
+    det = LiftDetector(debug)
     while True:
-        ax, ay, az = mpu.accel_g()
-        dev = abs((ax * ax + ay * ay + az * az) ** 0.5 - 1.0)
-        if debug:
-            print(f"|a|-1g = {dev:.3f}")
-        if dev > C.LIFT_G:
-            hits += 1
-            last_motion = time.time()
+        det.wait()
+        on_lift()
+
+
+# ---------------------------------------------------------------- trial mode (Phase 6)
+TRIAL_FIELDS = ["trial", "time", "activity", "mode", "scenario", "left_out", "left_out_spot",
+                "required", "true_in_bag", "pred_in_bag", "true_missing", "pred_missing",
+                "alert", "decision_correct", "missed_items", "false_alarm_items",
+                "classify_ms", "alert_ms", "ntfy_ok", "rssi"]
+LEFT_OUT_SPOTS = ["next to the bag (touching it)", "on the desk ~0.5 m away", "~1 m away", "~2 m away"]
+
+
+def ask_items(prompt, default):
+    """Read a comma list of item names or numbers; Enter keeps the default."""
+    names = sorted(C.TAGS.values())
+    while True:
+        raw = input(prompt).strip()
+        if not raw:
+            return set(default)
+        picked = set()
+        for tok in (t.strip() for t in raw.split(",") if t.strip()):
+            if tok.isdigit() and 1 <= int(tok) <= len(names):
+                picked.add(names[int(tok) - 1])
+            elif tok in names:
+                picked.add(tok)
+            else:
+                picked = None
+                break
+        if picked is not None:
+            return picked
+        print("  ? use numbers or names from the list, comma-separated")
+
+
+def trial_loop(activity, manual, path="trials.csv"):
+    required = sorted(C.PACKING_LISTS[activity])
+    names = sorted(C.TAGS.values())
+    detector = None if manual else LiftDetector()
+    new = not os.path.exists(path)
+    f = open(path, "a", newline="")
+    w = csv.DictWriter(f, fieldnames=TRIAL_FIELDS)
+    if new:
+        w.writeheader()
+    n = 0
+    print(f"\nTRIAL MODE: activity={activity}, required={required}. Logging to {path}. Ctrl+C to stop.")
+    print("Items: " + ", ".join(f"{i}={nm}" for i, nm in enumerate(names, 1)))
+    while True:
+        n += 1
+        # Scripted plan: about half the runs pack everything, half leave one required item out.
+        if random.random() < 0.5:
+            scenario, left_out, spot = "complete", "", ""
+            print(f"\n--- Run {n}: pack ALL required items {required} into the bag")
         else:
-            hits = 0
-            if not armed and time.time() - last_motion >= C.REST_S:
-                armed = True
-                print("[pickup] bag at rest, armed")
-        if armed and hits >= C.LIFT_SAMPLES:
-            armed = False
-            hits = 0
-            print("[pickup] LIFT detected")
-            on_lift()
-        time.sleep(0.02)  # ~50 Hz
+            scenario, left_out, spot = "missing", random.choice(required), random.choice(LEFT_OUT_SPOTS)
+            print(f"\n--- Run {n}: pack required items EXCEPT '{left_out}'; put it {spot}")
+        planned = set(required) - {left_out}
+        true_in = ask_items(f"    Items actually IN the bag (Enter = {sorted(planned)}): ", planned)
+
+        print("    Wait ~5 s after packing (receivers report every 2 s) before the lift.")
+        if manual:
+            input("    Press Enter to simulate the lift ... ")
+            t_lift = time.time()
+        else:
+            print("    Put the bag down, let it rest, then lift it.")
+            t_lift = detector.wait()
+        r = run_check(activity, t_lift)
+
+        pred_in = set(r["present"])
+        true_missing = sorted(set(required) - true_in)
+        if left_out and left_out not in true_missing:  # operator overrode the plan: log what really happened
+            left_out, spot = "", ""
+        scenario = "missing" if true_missing else "complete"
+        pred_missing = r["missing"]
+        alert_fired = bool(pred_missing)
+        row = {
+            "trial": n, "time": f"{t_lift:.3f}", "activity": activity, "mode": "manual" if manual else "lift",
+            "scenario": scenario, "left_out": left_out, "left_out_spot": spot,
+            "required": ";".join(required), "true_in_bag": ";".join(sorted(true_in)),
+            "pred_in_bag": ";".join(sorted(pred_in)), "true_missing": ";".join(true_missing),
+            "pred_missing": ";".join(pred_missing), "alert": int(alert_fired),
+            "decision_correct": int(alert_fired == bool(true_missing)),
+            "missed_items": ";".join(sorted(set(true_missing) - set(pred_missing))),
+            "false_alarm_items": ";".join(sorted(set(pred_missing) - set(true_missing))),
+            "classify_ms": r["classify_ms"], "alert_ms": r["alert_ms"],
+            "ntfy_ok": "" if r["ntfy_ok"] is None else int(r["ntfy_ok"]),
+            "rssi": json.dumps(r["vectors"]),
+        }
+        w.writerow(row)
+        f.flush()
+        verdict = "correct" if row["decision_correct"] else "WRONG"
+        print(f"    logged run {n}: truth missing={true_missing}, predicted missing={pred_missing} -> {verdict}, "
+              f"lift-to-alert {r['alert_ms']} ms")
 
 
 # ---------------------------------------------------------------- main
@@ -170,6 +286,7 @@ def main():
     ap.add_argument("--activity", default="lab", choices=sorted(C.PACKING_LISTS))
     ap.add_argument("--manual", action="store_true", help="press Enter to simulate a lift (no MPU needed)")
     ap.add_argument("--debug-accel", action="store_true", help="print accelerometer readings to tune LIFT_G")
+    ap.add_argument("--trial", action="store_true", help="scripted trial: log every run to trials.csv")
     args = ap.parse_args()
 
     if args.debug_accel:
@@ -186,7 +303,10 @@ def main():
     client.connect(C.MQTT_HOST, C.MQTT_PORT)
     client.loop_start()
 
-    if args.manual:
+    if args.trial:
+        time.sleep(3)  # let a couple of RSSI windows arrive before the first run
+        trial_loop(args.activity, args.manual)
+    elif args.manual:
         print("Manual mode: press Enter to run a check, Ctrl+C to quit.")
         while True:
             input()
