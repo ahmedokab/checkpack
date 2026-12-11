@@ -27,7 +27,7 @@ sudo raspi-config        # System Options -> Hostname -> "checkpack"; Interface 
 sudo reboot
 
 sudo apt install -y mosquitto mosquitto-clients python3-paho-mqtt python3-requests \
-                    python3-gpiozero python3-smbus python3-pandas python3-sklearn python3-joblib i2c-tools
+                    python3-gpiozero python3-smbus python3-pandas python3-sklearn python3-joblib python3-matplotlib i2c-tools
 printf "listener 1883\nallow_anonymous true\n" | sudo tee /etc/mosquitto/conf.d/checkpack.conf
 sudo systemctl restart mosquitto
 
@@ -53,9 +53,14 @@ Phone alerts: install the **ntfy** app, subscribe to the topic at the end of `NT
    one JSON message per receiver every 2 s.
 3. **Collect data:** put all tags at one position, then run
    `python3 collect.py --position inside` (then `0.5m`, `1m`, `2m`). Each run takes about 2.5 min.
-4. **Train:** `python3 train.py` prints baseline vs. multi-receiver accuracy by position and saves `model.joblib`.
+4. **Train:** `python3 train.py` prints baseline vs. multi-receiver accuracy, precision/recall, accuracy by
+   position, a 1/2/3-receiver ablation, and saves `model.joblib`. Tables and figures go to `results/`.
+   `--test-data data_room2.csv` adds a train-on-one-room, test-on-another result.
 5. **Run:** `python3 checkpack_hub.py --activity lab`. Lift the bag to trigger a check.
    - `--manual` lets you test without the MPU (press Enter to run a check).
    - `--debug-accel` prints accelerometer values so you can tune `LIFT_G`.
+6. **Trial:** `python3 checkpack_hub.py --activity lab --trial` (add `--manual` without the MPU). Each run it
+   tells you how to pack (everything, or one item left out at a given spot), you confirm, then lift.
+   Runs go to `trials.csv`; `python3 trial_report.py` writes misses, false alarms and latency to `results/trial_summary.md`.
 
 Keep the receivers in the **same pockets** from step 3 onward. If you move them, the trained model is no longer valid.
