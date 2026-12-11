@@ -11,11 +11,14 @@ pi/train.py                 trains the classifier, compares it to the single-rec
 
 ## Network
 
-Everything joins one **phone hotspot** (SSID/password set in the firmware). That way the Pi
-also has internet for ntfy. On iPhone, turn on "Maximize Compatibility" so the hotspot uses 2.4 GHz.
+The receivers and the hub must be on the same Wi-Fi. List every usable network in
+`esp32/checkpack_receiver/secrets.h` (copy `secrets.example.h`; it's git-ignored); each board joins
+the strongest one in range. A network must give out **IPv4** addresses (Mint/T-Mobile iPhone
+hotspots don't), be **2.4 GHz** (ESP32-S3), use a plain password (no web login), and let devices
+reach each other.
 
-The ESP32s find the Pi by mDNS name (`checkpack.local`). If that fails, set `HUB_IP_OVERRIDE`
-in the firmware to the Pi's IP (`hostname -I` on the Pi).
+The ESP32s find the hub by mDNS name (`HUB_HOSTNAME` in `secrets.h`: `checkpack` for the Pi, or
+the Mac's `scutil --get LocalHostName`). If that fails, they use `HUB_IP_FALLBACK`.
 
 ## Pi setup (once)
 
@@ -38,8 +41,8 @@ Phone alerts: install the **ntfy** app, subscribe to the topic at the end of `NT
 
 1. Arduino IDE -> Boards Manager -> **esp32 by Espressif Systems 3.3.x** (3.3 is the first release with ESP32-C5 support). Board: **ESP32C5 Dev Module** (or **ESP32S3 Dev Module** for an S3 board; S3 Wi-Fi is 2.4 GHz only), and Tools -> Partition Scheme -> **Huge APP (3MB No OTA/1MB SPIFFS)** (the receiver doesn't fit the default partition).
 2. Library Manager -> **PubSubClient** by Nick O'Leary.
-3. In `checkpack_receiver.ino`: set `WIFI_SSID` / `WIFI_PASS`, and set `RECEIVER_ID` to
-   `front`, `side`, or `bottom` **before flashing each board**.
+3. Copy `esp32/checkpack_receiver/secrets.example.h` to `secrets.h` and fill in your networks and hub.
+   In `checkpack_receiver.ino`, set `RECEIVER_ID` to `front`, `side`, or `bottom` **before flashing each board**.
 
 ## Order of operations
 

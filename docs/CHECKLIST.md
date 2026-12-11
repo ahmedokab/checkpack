@@ -10,8 +10,13 @@ everyone sees the current state. Deadline: **Sun Dec 13** (confirm on the course
 - A **laptop works as the hub** (no Pi needed for data/ML). Broker: `mosquitto -c ~/checkpack-mosquitto.conf -v`
   with `listener 1883 0.0.0.0` + `allow_anonymous true`. Python deps: `pip install -r requirements.txt` in a venv.
 - Private settings (ntfy topic) go in **`pi/config_local.py`** (git-ignored). Get the topic from Rohan privately.
-- **Wi-Fi:** Mint/T-Mobile iPhone hotspots are IPv6-only and do **not** work with the ESP32s. Use a network
-  that gives an IPv4 address (`ipconfig getifaddr en0` must print one). S3 needs **2.4 GHz**.
+- **Wi-Fi:** the receivers and the hub laptop must be on the same network, and that network must (1) give IPv4
+  addresses (`ipconfig getifaddr en0` prints one), (2) be 2.4 GHz (S3), (3) not isolate clients
+  (from the hub, `ping <board IP>` gets replies). Tested so far:
+  - Mint/T-Mobile iPhone hotspot: ❌ IPv6-only
+  - Rohan's building Wi-Fi "Octave": ❌ client isolation (boards join, get an IP, but MQTT fails with `state -2`)
+  - Plan: a teammate's AT&T/Verizon iPhone hotspot with **Maximize Compatibility** on. Put **only** that network
+    in `secrets.h` (a board joins the strongest listed network, which could be an isolated one).
 - Run hub scripts **from inside `pi/`** (paths are relative).
 - Work on a branch, open a PR into `main`.
 
@@ -19,16 +24,16 @@ everyone sees the current state. Deadline: **Sun Dec 13** (confirm on the course
 
 | Board | Port on Rohan's Mac | Pocket |
 |---|---|---|
-| B1 | `/dev/cu.usbmodem5D280891961` | TBD (Phase 2) |
-| B2 | `/dev/cu.usbmodem5D330845761` | TBD (Phase 2) |
-| B3 | `/dev/cu.usbmodem5D280901991` | TBD (Phase 2) |
+| B1 | `/dev/cu.usbmodem5D280891961` | front |
+| B2 | `/dev/cu.usbmodem5D330845761` | side |
+| B3 | `/dev/cu.usbmodem5D280901991` | bottom |
 
 | Tag | MAC | Item | Status |
 |---|---|---|---|
-| T1 | `ff:ff:11:9a:4e:a3` | TBD | working |
-| T2 | `ff:ff:11:94:3c:17` | TBD | working |
-| T3 | `ff:ff:11:98:43:d6` | TBD | working |
-| T4 | `ff:ff:11:9b:1d:55` | TBD | working |
+| T1 | `ff:ff:11:9a:4e:a3` | laptop | working |
+| T2 | `ff:ff:11:94:3c:17` | charger | working |
+| T3 | `ff:ff:11:98:43:d6` | calculator | working |
+| T4 | `ff:ff:11:9b:1d:55` | notebook | working |
 | T5 | TBD | TBD | with Okab, MAC not recorded |
 | T6 | n/a | n/a | dead (try a new CR2032) |
 
@@ -50,10 +55,12 @@ everyone sees the current state. Deadline: **Sun Dec 13** (confirm on the course
 - [ ] T5's MAC recorded (Okab)
 
 ## Phase 2: End-to-end data path
-- [ ] Decide which item each tag goes on; fill the Item column above
-- [ ] Firmware: multi-network Wi-Fi (`WiFiMulti`) + mDNS hub lookup, with `HUB_IP_OVERRIDE` as fallback; Wi-Fi credentials in git-ignored `secrets.h`
-- [ ] Tag MACs in `TAG_MACS` (firmware) and `TAGS` (`pi/config.py`); update `PACKING_LISTS` to real items
-- [ ] Flash B1/B2/B3 with `RECEIVER_ID` = `front` / `side` / `bottom`; record which board is which pocket above
+- [x] Decide which item each tag goes on; fill the Item column above
+- [x] Firmware: multi-network Wi-Fi (`WiFiMulti`) + mDNS hub lookup, with `HUB_IP_FALLBACK` as fallback; Wi-Fi credentials in git-ignored `secrets.h`
+- [x] Tag MACs in `TAG_MACS` (firmware) and `TAGS` (`pi/config.py`); update `PACKING_LISTS` to real items
+- [x] Flash B1/B2/B3 with `RECEIVER_ID` = `front` / `side` / `bottom` (B1 front, B2 side, B3 bottom)
+- [x] Boards join Wi-Fi and fall back to `HUB_IP_FALLBACK` when mDNS fails (verified on Octave)
+- [ ] Re-flash all 3 with a `secrets.h` that lists only the teammate hotspot + that hub laptop's hostname/IP
 - [ ] `mosquitto_sub -t checkpack/rssi -v` shows 3 messages every 2 s with non-null RSSI
 - [ ] Receivers mounted in fixed pockets, same orientation, antenna tab clear; **photo taken**. Do not move them after this.
 
