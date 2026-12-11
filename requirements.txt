@@ -1,0 +1,6 @@
+# Laptop-as-hub dependencies (the Pi uses the apt packages listed in README.md instead)
+paho-mqtt
+requests
+pandas
+scikit-learn
+joblib

@@ -6,30 +6,27 @@
  * Use it to test the pipeline only. Do not collect training data with it: its
  * transmit power and antenna differ from the iTags, so the RSSI won't match.
  *
- * Core: "esp32 by Espressif Systems" 4.0.x
+ * Core: "esp32 by Espressif Systems" 3.3.x (classic BLEDevice API)
  */
 
 #include <Arduino.h>
-#include <BLE.h>
+#include <BLEDevice.h>
+#include <BLEAdvertising.h>
 
 void setup() {
   Serial.begin(115200);
   delay(500);
 
-  BTStatus st = BLE.begin("CP-TEST");
-  if (!st) {
-    Serial.printf("BLE init failed: %s\n", st.toString());
-    while (true) delay(1000);
-  }
-
-  BLEAdvertising adv = BLE.getAdvertising();
-  adv.setName("CP-TEST");
-  adv.setInterval(100, 100);  // ms
-  st = adv.start();           // 0 = advertise forever
-  if (!st) Serial.printf("Advertising failed: %s\n", st.toString());
+  BLEDevice::init("CP-TEST");
+  BLEAdvertising *adv = BLEDevice::getAdvertising();
+  adv->setMinInterval(160);  // units of 0.625 ms -> 100 ms
+  adv->setMaxInterval(160);
+  BLEDevice::startAdvertising();
 }
 
 void loop() {
-  Serial.printf("Fake tag advertising as CP-TEST, MAC = %s\n", BLE.getAddress().toString().c_str());
+  String mac = String(BLEDevice::getAddress().toString().c_str());
+  mac.toLowerCase();
+  Serial.printf("Fake tag advertising as CP-TEST, MAC = %s\n", mac.c_str());
   delay(5000);
 }
