@@ -24,6 +24,7 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiMulti.h>
 #include <ESPmDNS.h>
 #include <PubSubClient.h>
 #include <BLEDevice.h>
@@ -33,11 +34,16 @@
 // ===================== PER-BOARD: change before flashing each one =====================
 #define RECEIVER_ID "front"  // "front", "side", or "bottom". Must match RECEIVERS in pi/config.py
 
+// ===================== LOCAL CONFIG (git-ignored) =====================
+// Wi-Fi networks, hub hostname and fallback hub IP live in secrets.h next to this file.
+// First time: copy secrets.example.h to secrets.h and fill it in.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#error "Missing secrets.h: copy secrets.example.h to secrets.h (same folder) and fill in your Wi-Fi networks."
+#endif
+
 // ===================== SHARED CONFIG =====================
-const char *WIFI_SSID = "CheckPack";   // the phone hotspot everyone joins
-const char *WIFI_PASS = "changeme123";
-const char *HUB_HOSTNAME = "checkpack";  // Pi hostname, resolved as checkpack.local via mDNS
-IPAddress HUB_IP_OVERRIDE(0, 0, 0, 0);    // set to the Pi's IP if mDNS doesn't work on your network
 const uint16_t MQTT_PORT = 1883;
 const char *MQTT_TOPIC = "checkpack/rssi";
 
@@ -47,16 +53,22 @@ const uint16_t SCAN_WINDOW_MS = 60;  // < interval, leaves radio time for Wi-Fi
 
 // Tag MACs, lowercase, colon-separated. Leave all nullptr for discovery mode.
 const int MAX_TAGS = 8;
+// Must match TAGS in pi/config.py. Comment them all out to get discovery mode back.
 const char *TAG_MACS[MAX_TAGS] = {
-  // "ff:ff:60:25:2e:ff",  // laptop
-  // "ff:ff:c0:1f:9b:b5",  // charger
+  "ff:ff:11:9a:4e:a3",  // T1
+  "ff:ff:11:94:3c:17",  // T2
+  "ff:ff:11:98:43:d6",  // T3
+  "ff:ff:11:9b:1d:55",  // T4
+  // "ff:ff:..:..:..:..",  // T5 (Okab's tag, MAC not recorded yet)
   nullptr,
 };
 
 // ===================== STATE =====================
+WiFiMulti wifiMulti;
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
 IPAddress hubIp;
+bool mdnsStarted = false;
 
 int numTags = 0;
 bool discoveryMode = false;
@@ -112,32 +124,37 @@ void resetWindow() {
 // ===================== NETWORK =====================
 void ensureWifi() {
   if (WiFi.status() == WL_CONNECTED) return;
-  Serial.printf("Wi-Fi: connecting to %s", WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
-    delay(250);
-    Serial.print(".");
+  Serial.print("Wi-Fi: looking for a known network ... ");
+  if (wifiMulti.run(15000) != WL_CONNECTED) {  // joins the strongest network listed in secrets.h
+    Serial.println("FAILED (none in range? 5 GHz-only? wrong password?)");
+    return;
   }
-  Serial.println(WiFi.status() == WL_CONNECTED ? " OK " : " FAILED");
-  if (WiFi.status() == WL_CONNECTED) Serial.println(WiFi.localIP());
+  Serial.printf("OK, joined '%s' as ", WiFi.SSID().c_str());
+  Serial.println(WiFi.localIP());
+  if (!mdnsStarted) mdnsStarted = MDNS.begin((String("checkpack-") + RECEIVER_ID).c_str());
+  hubIp = IPAddress(0, 0, 0, 0);  // new network: find the hub again
 }
 
+// Find the hub: mDNS name first (works when the hub's IP changes), then the fallback IP from secrets.h.
 bool resolveHub() {
-  if (HUB_IP_OVERRIDE != IPAddress(0, 0, 0, 0)) {
-    hubIp = HUB_IP_OVERRIDE;
+  if (strlen(HUB_HOSTNAME) > 0 && mdnsStarted) {
+    IPAddress ip = MDNS.queryHost(HUB_HOSTNAME, 3000);
+    if (ip != IPAddress(0, 0, 0, 0)) {
+      hubIp = ip;
+      Serial.printf("mDNS: hub %s.local at ", HUB_HOSTNAME);
+      Serial.println(hubIp);
+      return true;
+    }
+    Serial.printf("mDNS: could not resolve %s.local", HUB_HOSTNAME);
+  }
+  if (HUB_IP_FALLBACK != IPAddress(0, 0, 0, 0)) {
+    hubIp = HUB_IP_FALLBACK;
+    Serial.print(" -> using fallback IP ");
+    Serial.println(hubIp);
     return true;
   }
-  IPAddress ip = MDNS.queryHost(HUB_HOSTNAME, 3000);
-  if (ip == IPAddress(0, 0, 0, 0)) {
-    Serial.printf("mDNS: could not resolve %s.local\n", HUB_HOSTNAME);
-    return false;
-  }
-  hubIp = ip;
-  Serial.print("mDNS: hub at ");
-  Serial.println(hubIp);
-  return true;
+  Serial.println(" and no HUB_IP_FALLBACK set");
+  return false;
 }
 
 void ensureMqtt() {
@@ -198,8 +215,9 @@ void setup() {
   bleScan->setWindow(SCAN_WINDOW_MS);
 
   if (!discoveryMode) {
+    WiFi.mode(WIFI_STA);
+    for (const WifiNetwork &n : WIFI_NETWORKS) wifiMulti.addAP(n.ssid, n.pass);
     ensureWifi();
-    MDNS.begin((String("checkpack-") + RECEIVER_ID).c_str());
     mqtt.setBufferSize(1024);
     mqtt.setKeepAlive(30);
   }
