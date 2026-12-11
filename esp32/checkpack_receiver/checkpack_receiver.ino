@@ -1,10 +1,12 @@
 /*
  * CheckPack receiver firmware
- * Board: any ESP32 with BLE (tested target: ESP32-S3, Arduino board "ESP32S3 Dev Module")
- * Core:  "esp32 by Espressif Systems" 4.0.x (uses the new <BLE.h> API)
+ * Board: ESP32-C5 DevKit -> Arduino board "ESP32C5 Dev Module"
+ *        ESP32-S3 DevKit -> Arduino board "ESP32S3 Dev Module" (S3 Wi-Fi is 2.4 GHz only)
+ *        Tools -> Partition Scheme -> "Huge APP (3MB No OTA/1MB SPIFFS)" (on the C5, Wi-Fi + BLE overflows the default 1.2 MB)
+ * Core:  "esp32 by Espressif Systems" 3.3.x (classic BLEDevice API)
  * Libs:  PubSubClient (Nick O'Leary) from Library Manager
  *
- * What it does, every WINDOW_MS:
+ * What it does, every WINDOW_S (2 s):
  *   1. Passively scans BLE and keeps only the tag MACs listed in TAG_MACS.
  *   2. Averages each tag's RSSI over the window (single readings are noisy).
  *   3. Publishes one JSON message to MQTT topic "checkpack/rssi":
@@ -12,7 +14,7 @@
  *      A tag that was not heard in the window is sent with "rssi":null,"n":0.
  *
  * BLE and Wi-Fi share one radio. The firmware scans in bursts
- * (startBlocking) and services MQTT between bursts. The scan window is shorter
+ * (a blocking 2 s scan) and services MQTT between bursts. The scan window is shorter
  * than the interval, which leaves airtime for Wi-Fi. Leave Wi-Fi modem sleep at
  * its default (on). Turning it off with BLE running is unsupported.
  *
@@ -24,7 +26,9 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <PubSubClient.h>
-#include <BLE.h>
+#include <BLEDevice.h>
+#include <BLEScan.h>
+#include <BLEAdvertisedDevice.h>
 
 // ===================== PER-BOARD: change before flashing each one =====================
 #define RECEIVER_ID "front"  // "front", "side", or "bottom". Must match RECEIVERS in pi/config.py
@@ -37,7 +41,7 @@ IPAddress HUB_IP_OVERRIDE(0, 0, 0, 0);    // set to the Pi's IP if mDNS doesn't 
 const uint16_t MQTT_PORT = 1883;
 const char *MQTT_TOPIC = "checkpack/rssi";
 
-const uint32_t WINDOW_MS = 2000;   // averaging window = one scan burst
+const uint32_t WINDOW_S = 2;       // averaging window = one scan burst (BLEScan::start takes seconds)
 const uint16_t SCAN_INTERVAL_MS = 100;
 const uint16_t SCAN_WINDOW_MS = 60;  // < interval, leaves radio time for Wi-Fi
 
@@ -56,6 +60,7 @@ IPAddress hubIp;
 
 int numTags = 0;
 bool discoveryMode = false;
+BLEScan *bleScan = nullptr;
 
 // Per-window accumulators, written from the BLE task, read from loop().
 portMUX_TYPE accMux = portMUX_INITIALIZER_UNLOCKED;
@@ -72,24 +77,28 @@ int tagIndex(const String &mac) {
 }
 
 // Runs on the BLE host task for every advertisement. Must stay short and non-blocking.
-void onAdvert(const BLEAdvertisedDevice &dev) {
-  String mac = dev.getAddress().toString();  // lowercase by default
-  int8_t rssi = dev.getRSSI();
+class AdvertCallbacks : public BLEAdvertisedDeviceCallbacks {
+  void onResult(BLEAdvertisedDevice dev) override {
+    // String(...c_str()) works whether toString() returns String or std::string
+    String mac = String(dev.getAddress().toString().c_str());
+    mac.toLowerCase();
+    int rssi = dev.getRSSI();
 
-  if (discoveryMode) {
-    Serial.printf("%s  rssi=%4d  name=%s\n", mac.c_str(), rssi,
-                  dev.haveName() ? dev.getName().c_str() : "-");
-    return;
+    if (discoveryMode) {
+      String name = dev.haveName() ? String(dev.getName().c_str()) : String("-");
+      Serial.printf("%s  rssi=%4d  name=%s\n", mac.c_str(), rssi, name.c_str());
+      return;
+    }
+
+    int i = tagIndex(mac);
+    if (i < 0) return;  // not one of our tags (phones, earbuds, ...)
+
+    portENTER_CRITICAL(&accMux);
+    rssiSum[i] += rssi;
+    rssiCount[i]++;
+    portEXIT_CRITICAL(&accMux);
   }
-
-  int i = tagIndex(mac);
-  if (i < 0) return;  // not one of our tags (phones, earbuds, ...)
-
-  portENTER_CRITICAL(&accMux);
-  rssiSum[i] += rssi;
-  rssiCount[i]++;
-  portEXIT_CRITICAL(&accMux);
-}
+};
 
 void resetWindow() {
   portENTER_CRITICAL(&accMux);
@@ -178,17 +187,13 @@ void setup() {
   discoveryMode = (numTags == 0);
   Serial.printf("%d tag(s) configured%s\n", numTags, discoveryMode ? " -> DISCOVERY MODE" : "");
 
-  BTStatus st = BLE.begin("");
-  if (!st) {
-    Serial.printf("BLE init failed: %s\n", st.toString());
-    while (true) delay(1000);
-  }
-  BLEScan scan = BLE.getScan();
-  scan.setActiveScan(false);         // passive: we only need RSSI, no scan responses
-  scan.setInterval(SCAN_INTERVAL_MS);
-  scan.setWindow(SCAN_WINDOW_MS);
-  scan.setFilterDuplicates(false);   // we WANT every advertisement, that's our sample count
-  scan.onResult(onAdvert);
+  BLEDevice::init("");
+  bleScan = BLEDevice::getScan();
+  // wantDuplicates = true: we WANT every advertisement, that's our sample count
+  bleScan->setAdvertisedDeviceCallbacks(new AdvertCallbacks(), true);
+  bleScan->setActiveScan(false);     // passive: we only need RSSI, no scan responses
+  bleScan->setInterval(SCAN_INTERVAL_MS);
+  bleScan->setWindow(SCAN_WINDOW_MS);
 
   if (!discoveryMode) {
     ensureWifi();
@@ -206,9 +211,8 @@ void loop() {
   }
 
   resetWindow();
-  BLEScan scan = BLE.getScan();
-  scan.startBlocking(WINDOW_MS);
-  scan.clearResults();  // we use the callback counts, not the result list; free the memory
+  bleScan->start(WINDOW_S, false);  // blocks for WINDOW_S seconds; callbacks fill the accumulators
+  bleScan->clearResults();          // we use the callback counts, not the result list; free the memory
 
   if (discoveryMode) {
     Serial.println("---- end of scan window ----");

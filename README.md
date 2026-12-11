@@ -36,7 +36,7 @@ Phone alerts: install the **ntfy** app, subscribe to the topic at the end of `NT
 
 ## ESP32 setup
 
-1. Arduino IDE -> Boards Manager -> **esp32 by Espressif Systems 4.0.x** (the code uses the new `<BLE.h>` API from 4.0; it will not compile on 3.x).
+1. Arduino IDE -> Boards Manager -> **esp32 by Espressif Systems 3.3.x** (3.3 is the first release with ESP32-C5 support). Board: **ESP32C5 Dev Module** (or **ESP32S3 Dev Module** for an S3 board; S3 Wi-Fi is 2.4 GHz only), and Tools -> Partition Scheme -> **Huge APP (3MB No OTA/1MB SPIFFS)** (the receiver doesn't fit the default partition).
 2. Library Manager -> **PubSubClient** by Nick O'Leary.
 3. In `checkpack_receiver.ino`: set `WIFI_SSID` / `WIFI_PASS`, and set `RECEIVER_ID` to
    `front`, `side`, or `bottom` **before flashing each board**.

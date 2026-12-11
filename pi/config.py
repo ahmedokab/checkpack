@@ -41,3 +41,9 @@ REST_S = 3.0         # bag must be still this long before a new lift can trigger
 BUZZER_PIN = 17            # BCM numbering (physical pin 11)
 BUZZER_ACTIVE_HIGH = False  # most 3-pin buzzer modules sound on LOW; set True if yours buzzes at boot
 NTFY_URL = "https://ntfy.sh/checkpack-CHANGE-ME-to-something-unguessable"
+
+# --- Local overrides: put private values (e.g. NTFY_URL) in pi/config_local.py, which git ignores. ---
+try:
+    from config_local import *  # noqa: F401,F403
+except ImportError:
+    pass
