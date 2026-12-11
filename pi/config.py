@@ -2,11 +2,11 @@
 
 # --- Tags: MAC (lowercase) -> item name. Fill in from the receivers' discovery-mode output. ---
 TAGS = {
-    "aa:bb:cc:dd:ee:01": "laptop",
-    "aa:bb:cc:dd:ee:02": "charger",
-    "aa:bb:cc:dd:ee:03": "calculator",
-    "aa:bb:cc:dd:ee:04": "notebook",
-    "aa:bb:cc:dd:ee:05": "gym_shoes",
+    "ff:ff:11:9a:4e:a3": "laptop",      # T1
+    "ff:ff:11:94:3c:17": "charger",     # T2
+    "ff:ff:11:98:43:d6": "calculator",  # T3
+    "ff:ff:11:9b:1d:55": "notebook",    # T4
+    # "ff:ff:..:..:..:..": "water_bottle",  # T5 (Okab's tag, MAC not recorded yet)
 }
 
 # --- Receivers: must match RECEIVER_ID in each ESP32's firmware. Order = feature order for the model. ---
@@ -16,7 +16,7 @@ RECEIVERS = ["front", "side", "bottom"]
 PACKING_LISTS = {
     "lab": ["laptop", "charger", "calculator"],
     "lecture": ["laptop", "notebook"],
-    "gym": ["gym_shoes"],
+    "exam": ["calculator", "notebook"],
 }
 
 # --- MQTT ---
