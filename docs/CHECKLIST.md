@@ -1,6 +1,6 @@
 # CheckPack: project checklist
 
-Pick up wherever the last unchecked box is. Tick boxes in this file as you go and commit, so
+Step-by-step commands for Phases 2–6 are in [HANDOFF.md](HANDOFF.md). Pick up wherever the last unchecked box is. Tick boxes in this file as you go and commit, so
 everyone sees the current state. Deadline: **Sun Dec 13** (confirm on the course page).
 
 **Key facts before you start**
