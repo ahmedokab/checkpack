@@ -31,7 +31,6 @@ import requests
 import config as C
 
 
-# ---------------------------------------------------------------- RSSI store
 latest = {}  # (receiver, mac) -> (pi_receive_time, rssi or None)
 latest_lock = threading.Lock()
 
@@ -49,7 +48,11 @@ def on_message(client, userdata, msg):
     now = time.time()  # stamp on arrival: one clock for all receivers, no ESP32 time sync needed
     with latest_lock:
         for t in d.get("tags", []):
-            latest[(d["rx"], t["mac"].lower())] = (now, t.get("rssi"))
+            # Keep the last real reading; an empty window must not wipe it. Tags are only heard in
+            # ~1 of 4 windows, so overwriting with None made in-bag items look missing. STALE_S
+            # ages a reading out instead.
+            if t.get("rssi") is not None:
+                latest[(d["rx"], t["mac"].lower())] = (now, t["rssi"])
 
 
 def feature_vector(mac, now):
@@ -62,7 +65,6 @@ def feature_vector(mac, now):
     return vec
 
 
-# ---------------------------------------------------------------- classifier
 MODEL = None
 if os.path.exists(C.MODEL_PATH):
     import joblib
@@ -73,13 +75,19 @@ else:
     print(f"[model] {C.MODEL_PATH} not found, using fallback threshold {C.FALLBACK_IN_BAG_RSSI} dBm")
 
 
-def in_bag(vec):
+def in_bag_prob(vec):
+    """Probability the tag is in the bag (model), or 1/0 from the fallback threshold."""
+    if max(vec) <= C.MISSING_RSSI:  # no receiver heard it within STALE_S: never "in bag"
+        return 0.0
     if MODEL is not None:
-        return bool(MODEL.predict([vec])[0])
-    return max(vec) >= C.FALLBACK_IN_BAG_RSSI
+        return float(MODEL.predict_proba([vec])[0][list(MODEL.classes_).index(1)])
+    return 1.0 if max(vec) >= C.FALLBACK_IN_BAG_RSSI else 0.0
 
 
-# ---------------------------------------------------------------- alerts
+def in_bag(vec):
+    return in_bag_prob(vec) >= getattr(C, "IN_BAG_PROB", 0.5)
+
+
 buzzer = None
 
 
@@ -97,7 +105,8 @@ def alert(missing, activity):
     """Buzz and send the phone notification. Returns True if ntfy accepted it."""
     if buzzer is not None:
         buzzer.beep(on_time=0.15, off_time=0.15, n=4, background=True)
-    text = f"Missing for {activity}: {', '.join(missing)}"
+    names = ", ".join(m.replace("_", " ") for m in missing)
+    text = f"Missing from your bag: {names}" if len(C.PACKING_LISTS) < 2 else f"Missing for {activity}: {names}"
     try:
         r = requests.post(C.NTFY_URL, data=text.encode(), headers={"Title": "CheckPack", "Priority": "high"}, timeout=4)
         if not r.ok:
@@ -108,7 +117,6 @@ def alert(missing, activity):
         return False
 
 
-# ---------------------------------------------------------------- the check
 def run_check(activity, t_lift=None):
     """Classify every tag, alert if a required item is missing. Returns a dict for trial logging."""
     t_lift = t_lift or time.time()
@@ -123,7 +131,8 @@ def run_check(activity, t_lift=None):
     for name, vec in sorted(results.items()):
         flag = "IN " if name in present else "out"
         req = "*" if name in required else " "
-        print(f"  {req} {flag}  {name:<12} " + "  ".join(f"{rx}={v:6.1f}" for rx, v in zip(C.RECEIVERS, vec)))
+        print(f"  {req} {flag}  {name:<12} p_in={in_bag_prob(vec):.2f}  "
+              + "  ".join(f"{rx}={v:6.1f}" for rx, v in zip(C.RECEIVERS, vec)))
     t_classified = time.time()
     ntfy_ok = None
     if missing:
@@ -136,7 +145,6 @@ def run_check(activity, t_lift=None):
             "classify_ms": round((t_classified - t_lift) * 1000), "alert_ms": round((t_done - t_lift) * 1000)}
 
 
-# ---------------------------------------------------------------- pickup detection
 class MPU6050:
     def __init__(self):
         try:
@@ -191,12 +199,14 @@ def watch_for_lift(on_lift, debug=False):
         on_lift()
 
 
-# ---------------------------------------------------------------- trial mode (Phase 6)
 TRIAL_FIELDS = ["trial", "time", "activity", "mode", "scenario", "left_out", "left_out_spot",
                 "required", "true_in_bag", "pred_in_bag", "true_missing", "pred_missing",
                 "alert", "decision_correct", "missed_items", "false_alarm_items",
                 "classify_ms", "alert_ms", "ntfy_ok", "rssi"]
-LEFT_OUT_SPOTS = ["next to the bag (touching it)", "on the desk ~0.5 m away", "~1 m away", "~2 m away"]
+# Where a left-out item goes. The deployed model is trained with `train.py --lenient`, which counts an
+# item touching the bag as packed, so "left out" means ~1 m or more. Add back "next to the bag (touching it)"
+# and "on the desk ~0.5 m away" if you deploy the strict model.
+LEFT_OUT_SPOTS = ["~1 m away", "~2 m away"]
 
 
 def ask_items(prompt, default):
@@ -244,7 +254,7 @@ def trial_loop(activity, manual, path="trials.csv"):
         planned = set(required) - {left_out}
         true_in = ask_items(f"    Items actually IN the bag (Enter = {sorted(planned)}): ", planned)
 
-        print("    Wait ~5 s after packing (receivers report every 2 s) before the lift.")
+        print(f"    Wait ~{C.STALE_S:.0f} s after packing (old readings take that long to age out) before the lift.")
         if manual:
             input("    Press Enter to simulate the lift ... ")
             t_lift = time.time()
@@ -280,10 +290,9 @@ def trial_loop(activity, manual, path="trials.csv"):
               f"lift-to-alert {r['alert_ms']} ms")
 
 
-# ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--activity", default="lab", choices=sorted(C.PACKING_LISTS))
+    ap.add_argument("--activity", default=next(iter(C.PACKING_LISTS)), choices=sorted(C.PACKING_LISTS))
     ap.add_argument("--manual", action="store_true", help="press Enter to simulate a lift (no MPU needed)")
     ap.add_argument("--debug-accel", action="store_true", help="print accelerometer readings to tune LIFT_G")
     ap.add_argument("--trial", action="store_true", help="scripted trial: log every run to trials.csv")
