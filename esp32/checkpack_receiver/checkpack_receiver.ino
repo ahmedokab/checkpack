@@ -31,10 +31,10 @@
 #include <BLEScan.h>
 #include <BLEAdvertisedDevice.h>
 
-// ===================== PER-BOARD: change before flashing each one =====================
+// Per-board: change before flashing each one
 #define RECEIVER_ID "front"  // "front", "side", or "bottom". Must match RECEIVERS in pi/config.py
 
-// ===================== LOCAL CONFIG (git-ignored) =====================
+// Local config (git-ignored)
 // Wi-Fi networks, hub hostname and fallback hub IP live in secrets.h next to this file.
 // First time: copy secrets.example.h to secrets.h and fill it in.
 #if __has_include("secrets.h")
@@ -43,7 +43,7 @@
 #error "Missing secrets.h: copy secrets.example.h to secrets.h (same folder) and fill in your Wi-Fi networks."
 #endif
 
-// ===================== SHARED CONFIG =====================
+// Shared config
 const uint16_t MQTT_PORT = 1883;
 const char *MQTT_TOPIC = "checkpack/rssi";
 
@@ -63,7 +63,7 @@ const char *TAG_MACS[MAX_TAGS] = {
   nullptr,
 };
 
-// ===================== STATE =====================
+// State
 WiFiMulti wifiMulti;
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
@@ -80,7 +80,7 @@ int32_t rssiSum[MAX_TAGS];
 uint16_t rssiCount[MAX_TAGS];
 uint32_t seq = 0;
 
-// ===================== BLE =====================
+// BLE
 int tagIndex(const String &mac) {
   for (int i = 0; i < numTags; i++) {
     if (mac.equals(TAG_MACS[i])) return i;
@@ -121,7 +121,7 @@ void resetWindow() {
   portEXIT_CRITICAL(&accMux);
 }
 
-// ===================== NETWORK =====================
+// Network
 void ensureWifi() {
   if (WiFi.status() == WL_CONNECTED) return;
   Serial.print("Wi-Fi: looking for a known network ... ");
@@ -194,7 +194,7 @@ void publishWindow() {
   }
 }
 
-// ===================== MAIN =====================
+// Main
 void setup() {
   Serial.begin(115200);
   delay(500);

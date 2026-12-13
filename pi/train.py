@@ -9,8 +9,9 @@ Saves model.joblib, which checkpack_hub.py loads automatically.
   python3 train.py --test-data data_room2.csv       # also: train on data.csv, test on another room
 
 Samples: one per (tag, 2-second bucket), with features = [RSSI at each receiver]
-in config.RECEIVERS order. A missing receiver reading becomes MISSING_RSSI, the same
-way the hub builds features at check time.
+in config.RECEIVERS order: each receiver's latest reading of the tag within STALE_S seconds,
+or MISSING_RSSI if it heard nothing in that time. That is the same vector the hub builds at
+check time.
 
 Split: within each position, the first 70% of time trains and the last 30% tests.
 A random split would leak, because neighboring 2-second windows are nearly identical.
@@ -39,16 +40,27 @@ from sklearn.preprocessing import StandardScaler
 import config as C
 
 
-# ---------------------------------------------------------------- data
 def build_samples(df):
+    """One sample per (tag, 2-s bucket). Each receiver's feature is its latest real reading of that
+    tag within the last STALE_S seconds, which is exactly what checkpack_hub.feature_vector sees at
+    check time. Using only the readings inside one 2-s bucket would leave most features at
+    MISSING_RSSI (tags are heard in ~1 of 4 windows) and train on sparser vectors than the hub uses."""
     df = df.copy()
     df["rssi"] = pd.to_numeric(df["rssi"], errors="coerce")
     df["bucket"] = (df["pi_time"] // 2).astype(int)
-    wide = df.pivot_table(index=["position", "in_bag", "mac", "bucket"], columns="receiver",
-                          values="rssi", aggfunc="mean")
-    wide = wide.reindex(columns=C.RECEIVERS).fillna(C.MISSING_RSSI).reset_index()
+    grid = df[["position", "in_bag", "mac", "bucket"]].drop_duplicates()
+    grid["t"] = (grid["bucket"] + 1) * 2.0  # sample at the end of each bucket
+    grid = grid.sort_values("t")
+    heard = df.dropna(subset=["rssi"])
+    for rx in C.RECEIVERS:
+        h = (heard[heard["receiver"] == rx][["position", "mac", "pi_time", "rssi"]]
+             .rename(columns={"pi_time": "t", "rssi": rx}).sort_values("t"))
+        grid = pd.merge_asof(grid, h, on="t", by=["position", "mac"], direction="backward",
+                             tolerance=C.STALE_S)
+    wide = grid.drop(columns="t")
+    wide[C.RECEIVERS] = wide[C.RECEIVERS].fillna(C.MISSING_RSSI)
     wide["item"] = wide["mac"].map(C.TAGS).fillna("?")
-    return wide.sort_values("bucket")
+    return wide.sort_values("bucket").reset_index(drop=True)
 
 
 def time_split(wide, frac=0.7):
@@ -60,11 +72,12 @@ def time_split(wide, frac=0.7):
     return pd.concat(train), pd.concat(test).reset_index(drop=True)
 
 
-# ---------------------------------------------------------------- models
 def make_model(kind):
+    # class_weight="balanced": outside positions outnumber "inside" several times over, and an
+    # unweighted model leans toward "not in bag", i.e. false missing-item alarms.
     if kind == "rf":
-        return RandomForestClassifier(n_estimators=200, max_depth=6, random_state=0)
-    return make_pipeline(StandardScaler(), LogisticRegression())
+        return RandomForestClassifier(n_estimators=200, max_depth=6, random_state=0, class_weight="balanced")
+    return make_pipeline(StandardScaler(), LogisticRegression(class_weight="balanced"))
 
 
 def fit_threshold(train):
@@ -83,7 +96,6 @@ def predict_threshold(df, rx, thr):
     return (df[rx].values >= thr).astype(int)
 
 
-# ---------------------------------------------------------------- metrics
 def metrics(y, pred):
     """Accuracy plus precision/recall/F1 for the 'in bag' class (label 1)."""
     p, r, f, _ = precision_recall_fscore_support(y, pred, labels=[1], average=None, zero_division=0)
@@ -110,7 +122,6 @@ def position_order(positions):
     return sorted(positions, key=key)
 
 
-# ---------------------------------------------------------------- figures
 def save_figures(out, pos_base, pos_multi, ablation, cm, model_name):
     try:
         import matplotlib
@@ -169,7 +180,6 @@ def save_figures(out, pos_base, pos_multi, ablation, cm, model_name):
     return files
 
 
-# ---------------------------------------------------------------- main
 def fmt_row(name, m):
     return f"| {name} | {m['accuracy']:.3f} | {m['precision']:.3f} | {m['recall']:.3f} | {m['f1']:.3f} |"
 
@@ -179,11 +189,18 @@ def main():
     ap.add_argument("--data", default="data.csv")
     ap.add_argument("--model", choices=["logreg", "rf"], default="rf")
     ap.add_argument("--test-data", help="optional second session (e.g. another room) to test generalization")
-    ap.add_argument("--out", default="results")
+    ap.add_argument("--out", default=None, help="results folder (default: results, or results_lenient)")
+    ap.add_argument("--lenient", action="store_true",
+                    help="count 'beside' (touching the bag) as in the bag, so only ~1 m and further is 'out'. "
+                         "For a forgiving live demo; the strict run is the one to report as the main result.")
     args = ap.parse_args()
+    args.out = args.out or ("results_lenient" if args.lenient else "results")
     os.makedirs(args.out, exist_ok=True)
 
-    wide = build_samples(pd.read_csv(args.data))
+    raw = pd.read_csv(args.data)
+    if args.lenient:
+        raw.loc[raw["position"] == "beside", "in_bag"] = 1
+    wide = build_samples(raw)
     train, test = time_split(wide)
     if train["in_bag"].nunique() < 2:
         raise SystemExit("Need both 'inside' and at least one outside position in the data.")
@@ -221,9 +238,9 @@ def main():
                  "multi": metrics(yo, full.predict(other[C.RECEIVERS].values)),
                  "by_position": per_group_accuracy(other, full.predict(other[C.RECEIVERS].values), "position")}
 
-    # ---- print + write summary
+    # print + write summary
     lines = [
-        f"# Training results ({args.model})", "",
+        f"# Training results ({args.model}{', lenient: beside counts as in bag' if args.lenient else ''})", "",
         f"Data: `{args.data}`, {len(wide)} samples (one per tag per 2 s), "
         f"{len(train)} train / {len(test)} test (time-based split, last 30% of each position).", "",
         f"Baseline: best single receiver + threshold on train = **{rx}**, in bag if RSSI >= {thr:.1f} dBm.", "",
